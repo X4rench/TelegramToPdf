@@ -1,0 +1,28 @@
+# Виртуальное окружение
+.venv/
+venv/
+
+# Артефакты Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Сессии Telethon (НЕ коммитить!)
+*.session
+*.session-journal
+
+# PDF‑файлы и выходные данные
+output/
+
+# Настройки/секреты
+.env
+.env.local
+*.log
+
+# IDE / редакторы
+.vscode/
+.idea/
+*.iml
+
+
