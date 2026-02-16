@@ -165,34 +165,42 @@ async def fetch_channel_messages(
         return messages, str(channel_name)
 
 
-def main():
-    print("=== Telegram → PDF экспорт постов канала ===")
-    # Получаем api_id
+def ask_base_credentials() -> tuple[int, str, str]:
+    """Запрашивает/берёт из пресетов api_id, api_hash и номер/токен."""
+    # api_id
     if PRESET_API_ID is not None:
         api_id_str = str(PRESET_API_ID)
     else:
         api_id_str = input("Введите api_id (из my.telegram.org): ").strip()
-
-    # Получаем api_hash
+    # api_hash
     if PRESET_API_HASH:
         api_hash = PRESET_API_HASH.strip()
     else:
         api_hash = input("Введите api_hash: ").strip()
-
-    # Получаем номер телефона / токен бота
+    # номер телефона / токен бота
     if PRESET_PHONE_OR_BOT:
         phone_or_bot_token = PRESET_PHONE_OR_BOT.strip().replace(" ", "")
     else:
         phone_or_bot_token = input(
             "Введите номер телефона (+7...) ИЛИ bot-токен в формате 'bot:<token>': "
         ).strip().replace(" ", "")
+    return int(api_id_str), api_hash, phone_or_bot_token
 
-    # Получаем канал
-    if PRESET_CHANNEL:
-        channel = PRESET_CHANNEL.strip()
-    else:
-        channel = input("Введите @username канала или ссылку на канал: ").strip()
 
+def main():
+    print("=== Telegram → PDF экспорт постов канала ===")
+    print("Режимы работы:")
+    print("1 — один канал (ввести вручную или через PRESET_CHANNEL)")
+    print("2 — несколько каналов из файла (по одному PDF на каждый)")
+
+    mode = input("Выберите режим (1/2, по умолчанию 1): ").strip()
+    if mode not in {"", "1", "2"}:
+        print("Неизвестный режим, будет использован режим 1 (один канал).")
+        mode = "1"
+
+    api_id, api_hash, phone_or_bot_token = ask_base_credentials()
+
+    # Сколько сообщений забирать
     limit_str = input("Сколько последних сообщений забрать? (пусто = все доступные): ").strip()
     limit: int | None
     if limit_str:
@@ -204,31 +212,93 @@ def main():
     else:
         limit = None
 
-    print("Подключение к Telegram и загрузка сообщений...")
-    messages, channel_name = asyncio.run(
-        fetch_channel_messages(
-            api_id=int(api_id_str),
-            api_hash=api_hash,
-            phone_or_bot_token=phone_or_bot_token,
-            channel=channel,
-            limit=limit,
+    if mode in {"", "1"}:
+        # ОДИН КАНАЛ
+        if PRESET_CHANNEL:
+            channel = PRESET_CHANNEL.strip()
+        else:
+            channel = input("Введите @username канала или ссылку на канал: ").strip()
+
+        print(f"Подключение к Telegram и загрузка сообщений для канала {channel}...")
+        messages, channel_name = asyncio.run(
+            fetch_channel_messages(
+                api_id=api_id,
+                api_hash=api_hash,
+                phone_or_bot_token=phone_or_bot_token,
+                channel=channel,
+                limit=limit,
+            )
         )
-    )
 
-    if not messages:
-        print("Сообщений не найдено.")
-        return
+        if not messages:
+            print("Сообщений не найдено.")
+            return
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in channel_name)
-    pdf_name = f"{safe_name}_{timestamp}.pdf"
-    pdf_path = OUTPUT_DIR / pdf_name
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in channel_name)
+        pdf_name = f"{safe_name}_{timestamp}.pdf"
+        pdf_path = OUTPUT_DIR / pdf_name
 
-    print(f"Создание PDF: {pdf_path} ...")
-    create_pdf(messages, channel_name, pdf_path)
+        print(f"Создание PDF: {pdf_path} ...")
+        create_pdf(messages, channel_name, pdf_path)
 
-    print("Готово!")
-    print(f"PDF файл сохранён в папке 'output' под именем: {pdf_name}")
+        print("Готово!")
+        print(f"PDF файл сохранён в папке 'output' под именем: {pdf_name}")
+    else:
+        # НЕСКОЛЬКО КАНАЛОВ ИЗ ФАЙЛА
+        channels_file = input(
+            "Введите путь к файлу со списком каналов (по одному @username/URL на строку, Enter = channels.txt): "
+        ).strip() or "channels.txt"
+
+        path = Path(channels_file)
+        if not path.exists():
+            print(f"Файл {path} не найден. Создайте его и добавьте туда каналы по одному на строку.")
+            return
+
+        with path.open("r", encoding="utf-8") as f:
+            raw_lines = [line.strip() for line in f.readlines()]
+
+        channels = [line for line in raw_lines if line and not line.startswith("#")]
+
+        if not channels:
+            print("В файле нет ни одного канала (строки пустые или только комментарии).")
+            return
+
+        print(f"Найдено каналов: {len(channels)}")
+
+        for idx, channel in enumerate(channels, start=1):
+            print("-" * 60)
+            print(f"[{idx}/{len(channels)}] Канал: {channel}")
+            try:
+                messages, channel_name = asyncio.run(
+                    fetch_channel_messages(
+                        api_id=api_id,
+                        api_hash=api_hash,
+                        phone_or_bot_token=phone_or_bot_token,
+                        channel=channel,
+                        limit=limit,
+                    )
+                )
+
+                if not messages:
+                    print("  Сообщений не найдено, пропускаем.")
+                    continue
+
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                safe_name = "".join(
+                    ch if ch.isalnum() or ch in "._-" else "_" for ch in channel_name
+                )
+                pdf_name = f"{safe_name}_{timestamp}.pdf"
+                pdf_path = OUTPUT_DIR / pdf_name
+
+                print(f"  Создание PDF: {pdf_path} ...")
+                create_pdf(messages, channel_name, pdf_path)
+                print(f"  Готово. PDF: {pdf_name}")
+            except Exception as e:
+                print(f"  Ошибка при обработке канала {channel}: {e}")
+
+        print("-" * 60)
+        print("Обработка списка каналов завершена.")
 
 
 if __name__ == "__main__":

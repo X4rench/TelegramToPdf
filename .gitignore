@@ -19,10 +19,12 @@ output/
 .env
 .env.local
 *.log
+channels.txt
 
 # IDE / редакторы
 .vscode/
 .idea/
 *.iml
+
 
 
