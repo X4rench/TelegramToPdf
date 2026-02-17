@@ -103,7 +103,23 @@ def create_pdf(messages: list[Message], channel_name: str, pdf_path: Path) -> No
     story.append(Spacer(1, 8 * mm))
 
     for msg in messages:
-        if not msg.message:
+        # Получаем текст сообщения различными способами для работы с защищенными сообщениями
+        # Используем raw_text для сообщений с запретом на копирование
+        text = ""
+        if hasattr(msg, 'raw_text') and msg.raw_text:
+            text = msg.raw_text
+        elif hasattr(msg, 'text') and msg.text:
+            text = msg.text
+        elif msg.message:
+            text = msg.message
+        else:
+            # Если текста нет, но есть медиа, указываем это
+            if msg.media:
+                text = "[Медиа-сообщение без текста]"
+            else:
+                continue  # Пропускаем полностью пустые сообщения
+
+        if not text or text.strip() == "":
             continue
 
         # Дата/время
@@ -112,9 +128,9 @@ def create_pdf(messages: list[Message], channel_name: str, pdf_path: Path) -> No
             story.append(Paragraph(dt_str, date_style))
 
         # Текст поста (переводим переводы строк в <br/> для корректного вывода)
-        text_html = "<br/>".join(
-            (msg.message or "").splitlines()
-        )
+        # Экранируем HTML-символы для безопасности
+        text_escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        text_html = "<br/>".join(text_escaped.splitlines())
         story.append(Paragraph(text_html, text_style))
         story.append(Spacer(1, 4 * mm))
 
@@ -131,7 +147,12 @@ async def fetch_channel_messages(
     """
     Получает сообщения из канала.
 
-    channel — @username канала или его ссылка (например 'https://t.me/mychannel')
+    channel может быть:
+      - @username канала (например '@mychannel')
+      - ссылка на канал (например 'https://t.me/mychannel')
+      - числовой ID канала (например '-1001234567890' или -1001234567890)
+      - строковое представление ID (например 'id:-1001234567890')
+    
     phone_or_bot_token:
       - если это пользовательский аккаунт: номер телефона в формате +79998887766
       - если это бот: строка вида 'bot:123456:ABC-DEF...' (начинается с 'bot:')
@@ -151,13 +172,37 @@ async def fetch_channel_messages(
             # Авторизация пользователя (при первом запуске попросит код)
             await client.start(phone=phone)
 
-        entity = await client.get_entity(channel)
+        # Пытаемся определить, является ли channel числовым ID
+        channel_clean = channel.strip()
+        entity = None
+        
+        # Проверяем формат id:XXXXX или просто число
+        if channel_clean.startswith("id:"):
+            try:
+                channel_id = int(channel_clean[3:])
+                entity = await client.get_entity(channel_id)
+            except (ValueError, Exception):
+                pass
+        elif channel_clean.lstrip("-").isdigit():
+            # Это числовой ID (может быть отрицательным для каналов)
+            try:
+                channel_id = int(channel_clean)
+                entity = await client.get_entity(channel_id)
+            except Exception:
+                pass
+        
+        # Если не получилось по ID, пробуем как username/ссылка
+        if entity is None:
+            entity = await client.get_entity(channel)
 
         messages: list[Message] = []
-        async for msg in client.iter_messages(entity, limit=limit):
+        # Используем wait_timeout=0 для более быстрой работы
+        # и reverse=True чтобы получить сообщения от старых к новым
+        async for msg in client.iter_messages(entity, limit=limit, reverse=False):
             messages.append(msg)
 
-        # хотим, чтобы в PDF посты были от старых к новым
+        # Хотим, чтобы в PDF посты были от старых к новым
+        # Если использовали reverse=False, нужно перевернуть список
         messages.reverse()
 
         channel_name = getattr(entity, "title", None) or getattr(entity, "username", str(entity.id))
@@ -217,7 +262,9 @@ def main():
         if PRESET_CHANNEL:
             channel = PRESET_CHANNEL.strip()
         else:
-            channel = input("Введите @username канала или ссылку на канал: ").strip()
+            channel = input(
+                "Введите @username канала, ссылку на канал или ID канала (например: @channel, https://t.me/channel, -1001234567890, id:-1001234567890): "
+            ).strip()
 
         print(f"Подключение к Telegram и загрузка сообщений для канала {channel}...")
         messages, channel_name = asyncio.run(
